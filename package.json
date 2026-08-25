@@ -126,7 +126,7 @@
       },
       {
         "command": "lazyNovel.toggleVisibility",
-        "key": "shift+alt+space"
+        "key": "alt+9"
       },
       {
         "command": "lazyNovel.showHoverPreview",

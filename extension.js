@@ -88,7 +88,7 @@ const LEGACY_STORAGE_KEYS = {
 // 状态栏悬浮提示里固定的快捷键说明
 const READING_SHORTCUT_HINT = [
 	'Alt + S 开关阅读模式（2 向后 / 1 向前，4 变宽 / 3 变窄）',
-	'Shift + Alt + 空格 显示/隐藏',
+	'Alt + 9 显示/隐藏',
 	'Ctrl + Alt + H 章节预览'
 ].join('\n')
 
@@ -3755,11 +3755,21 @@ class ThiefReaderWebviewProvider {
 	}
 
 	/**
-	 * 切换状态栏文字的显示/隐藏 (Shift + 空格键)
+	 * 切换状态栏文字的显示/隐藏（老板键）
 	 */
 	_toggleStatusBarVisibility() {
-		// 新功能：切换章节预览显示
-		this.toggleChapterPreview()
+		this._statusBarVisible = !this._statusBarVisible
+
+		if (!this._statusBarVisible) {
+			this._statusBarItem.text = '📖'
+			return
+		}
+
+		if (this._currentChapter !== null && this._currentFile && this._currentFile.chapters) {
+			this._displayChapterText(this._currentFile.chapters[this._currentChapter])
+		} else {
+			this._statusBarItem.text = 'reader: 准备就绪'
+		}
 	}
 
 	/**
