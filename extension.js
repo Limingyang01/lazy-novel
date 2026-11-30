@@ -9,9 +9,18 @@ const EPub = require('epub2').EPub
 const iconv = require('iconv-lite')
 const { QingJuanClient, toOnlineBook } = require('./online-books')
 const { initOnlineBooksView } = require('./online-books-view')
+const { OnlineChapterCache } = require('./online-chapter-cache')
 
 function escapeOnlineLabel(value) {
 	return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+function onlineCacheLabel({ cached, total, unavailable, paused, diskError }) {
+	if (diskError) return '缓存写入失败'
+	if (total > 0 && cached === total) return '已缓存全本'
+	if (paused) return '缓存暂停 ' + cached + '/' + total
+	if (unavailable && cached + unavailable === total) return '已缓存 ' + cached + ' 章，缺 ' + unavailable + ' 章'
+	return '缓存 ' + cached + '/' + total
 }
 
 /**
@@ -1869,6 +1878,17 @@ class ThiefReaderWebviewProvider {
 		this._statusBarVisible = true // 状态栏文字显示状态，默认显示
 		this._storageManager = new StorageManager(context) // 存储管理器
 		this._onlineBooks = new QingJuanClient()
+		this._onlineChapterCache = new OnlineChapterCache(
+			path.join(context.globalStorageUri.fsPath, 'online-chapters'),
+			(file, index, signal) => {
+				const chapter = file.chapters[index]
+				return this._onlineBooks.chapter(file.online, index, chapter.url, chapter.accessRestricted, signal)
+			},
+			(fileId, progress) => this._view?.webview.postMessage({
+				command: 'onlineCacheProgress', fileId, label: onlineCacheLabel(progress)
+			})
+		)
+		context.subscriptions.push(this._onlineChapterCache)
 		this._readingRequest = 0
 		this._saveDebounceTimer = null // 防抖定时器
 		this._isRestoring = false // 是否正在恢复数据
@@ -2081,6 +2101,9 @@ class ThiefReaderWebviewProvider {
 
 			// 更新文件列表
 			this._files = restoredFiles
+			for (const file of restoredFiles) {
+				if (file.online) this._onlineChapterCache.track(file)
+			}
 
 			// 显示恢复结果（只在有文件时显示）
 			if (restoredFiles.length > 0) {
@@ -2420,6 +2443,9 @@ class ThiefReaderWebviewProvider {
 	 */
 	resolveWebviewView(webviewView) {
 		this._view = webviewView
+		webviewView.onDidDispose(() => {
+			if (this._view === webviewView) this._view = undefined
+		})
 
 		// 配置 WebView 选项
 		webviewView.webview.options = {
@@ -2450,7 +2476,7 @@ class ThiefReaderWebviewProvider {
 						await this._selectChapter(message.chapterId)
 						break
 					case 'removeFile':
-						this._removeFile(message.fileId)
+						await this._removeFile(message.fileId)
 						break
 					case 'loadPastedContent':
 						await this._loadPastedContent(message.content)
@@ -2499,6 +2525,7 @@ class ThiefReaderWebviewProvider {
 				     style="display: flex; align-items: center; justify-content: space-between;">
 					<div class="file-name">${statusIcon}${file.online ? escapeOnlineLabel(file.name) : file.name} <span style="color: var(--vscode-descriptionForeground); font-size: 10px;">[${file.type}]${statusText}</span></div>
 					<div class="file-actions">
+						${file.online ? '<span class="online-cache-label" id="online-cache-' + file.id + '">' + onlineCacheLabel(this._onlineChapterCache.progress(file)) + '</span>' : ''}
 						<button class="btn-remove" onclick="event.stopPropagation(); removeFile('${file.id}')">删除</button>
 					</div>
 				</div>
@@ -2617,6 +2644,11 @@ class ThiefReaderWebviewProvider {
 					display: flex;
 					gap: 5px;
 					align-items: center;
+				}
+				.online-cache-label {
+					color: var(--vscode-descriptionForeground);
+					font-size: 10px;
+					white-space: nowrap;
 				}
 				.btn-remove {
 					background-color: transparent;
@@ -2896,6 +2928,11 @@ class ThiefReaderWebviewProvider {
 					case 'updateChapterHighlight':
 						updateChapterHighlightUI(message.chapterIndex);
 						break;
+				case 'onlineCacheProgress': {
+					const label = document.getElementById('online-cache-' + message.fileId);
+					if (label) label.textContent = message.label;
+					break;
+				}
 				}
 			});
 
@@ -3012,7 +3049,13 @@ class ThiefReaderWebviewProvider {
 					status: 'active'
 				}
 				this._files.push(file)
-				this._saveCurrentState()
+				await this._storageManager.saveFiles(this._files)
+				if (!this._files.includes(file)) return
+				this._onlineChapterCache.track(file)
+				if (request !== this._readingRequest) {
+					this._refreshView()
+					return
+				}
 			}
 			const opening = this._selectFileFromList(file.id)
 			const selectionRequest = this._readingRequest
@@ -3030,16 +3073,13 @@ class ThiefReaderWebviewProvider {
 		const chapter = file.chapters[index]
 		if (chapter.content.length > 0) return true
 		try {
-			chapter.loading ??= this._onlineBooks.chapter(file.online, index, chapter.url, chapter.accessRestricted)
-			chapter.content = await chapter.loading
+			chapter.content = await this._onlineChapterCache.read(file, index)
 			return request === this._readingRequest
 		} catch (error) {
 			if (request === this._readingRequest) {
 				vscode.window.showErrorMessage(`无法读取「${chapter.title}」：${error.message}`)
 			}
 			return false
-		} finally {
-			delete chapter.loading
 		}
 	}
 
@@ -3609,6 +3649,7 @@ class ThiefReaderWebviewProvider {
 			return
 		}
 		if (file.online) {
+			this._onlineChapterCache.prefer(file)
 			const savedIndex = file.lastChapter ?? 0
 			const index = savedIndex >= 0 && savedIndex < file.chapters.length ? savedIndex : 0
 			if (!(await this._ensureOnlineChapter(file, index, request)) ||
@@ -3778,7 +3819,7 @@ class ThiefReaderWebviewProvider {
 	/**
 	 * 删除文件
 	 */
-	_removeFile(fileId) {
+	async _removeFile(fileId) {
 		const index = this._files.findIndex((f) => f.id === fileId)
 		if (index !== -1) {
 			const file = this._files[index]
@@ -3789,6 +3830,7 @@ class ThiefReaderWebviewProvider {
 			// 如果删除的是当前选中的文件，清空选择
 			if (this._currentFile && this._currentFile.id === fileId) {
 				this._readingRequest++
+				if (file.online && this._floatingWindowManager.isVisible()) this._floatingWindowManager.hide()
 				this._currentFile = null
 				this._currentChapter = null
 				this._currentPage = 0
@@ -3796,9 +3838,19 @@ class ThiefReaderWebviewProvider {
 				this._statusBarItem.text = 'reader: 准备就绪'
 			}
 
-			vscode.window.showInformationMessage(`已删除${fileType}文件: ${fileName}`)
 			this._saveCurrentState()
 			this._refreshView()
+			if (file.online) {
+				for (const chapter of file.chapters) chapter.content = []
+				try {
+					await Promise.all([this._onlineChapterCache.remove(file), this._storageManager.saveFiles(this._files)])
+					vscode.window.showInformationMessage('已删除在线书籍并清除缓存')
+				} catch (error) {
+					vscode.window.showErrorMessage('清除在线书籍缓存失败: ' + error.message)
+				}
+			} else {
+				vscode.window.showInformationMessage(`已删除${fileType}文件: ${fileName}`)
+			}
 		}
 	}
 

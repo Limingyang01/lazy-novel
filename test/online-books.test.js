@@ -185,7 +185,13 @@ suite('青卷在线书籍', () => {
 			chapterPositions: {}
 		}
 		return Object.assign(Object.create(ThiefReaderWebviewProvider.prototype), {
-			_onlineBooks: client,
+			_onlineChapterCache: {
+				prefer() {},
+				read(file, index) {
+					const chapter = file.chapters[index]
+					return client.chapter(file.online, index, chapter.url, chapter.accessRestricted)
+				}
+			},
 			_readingRequest: 0,
 			_files: [file],
 			_currentFile: file,

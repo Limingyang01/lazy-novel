@@ -40,9 +40,15 @@ class QingJuanClient {
 		this.cache = new Map()
 	}
 
-	async request(path, body) {
+	async request(path, body, signal) {
+		const controller = new AbortController()
+		const abort = () => controller.abort(signal.reason)
+		const timeout = setTimeout(() => controller.abort(), 95_000).unref()
+		signal?.addEventListener('abort', abort, { once: true })
 		let response
+		let data
 		try {
+			signal?.throwIfAborted()
 			response = await fetch(`${this.origin}/api/v1${path}`, {
 				...(body !== undefined && {
 					method: 'POST',
@@ -50,17 +56,30 @@ class QingJuanClient {
 					body: JSON.stringify(body)
 				}),
 				redirect: 'error',
-				signal: AbortSignal.timeout(95000)
+				signal: controller.signal
 			})
-		} catch (error) {
-			throw new Error(
-				error.name === 'TimeoutError' ? '青卷请求超时，请重试' : '无法连接青卷本机服务，请启动青卷并选择「本机后端」'
+			data = await response.json().catch((error) => {
+				if (controller.signal.aborted) throw error
+				return null
+			})
+		} catch {
+			signal?.throwIfAborted()
+			const error = new Error(
+				controller.signal.aborted ? '青卷请求超时，请重试' : '无法连接青卷本机服务，请启动青卷并选择「本机后端」'
 			)
+			error.retryable = true
+			throw error
+		} finally {
+			clearTimeout(timeout)
+			signal?.removeEventListener('abort', abort)
 		}
 
-		const data = await response.json().catch(() => null)
 		if (!response.ok) {
-			throw new Error(typeof data?.detail === 'string' ? data.detail : `青卷请求失败（HTTP ${response.status}）`)
+			const error = new Error(
+				typeof data?.detail === 'string' ? data.detail : `青卷请求失败（HTTP ${response.status}）`
+			)
+			error.retryable = [429, 502, 503, 504].includes(response.status)
+			throw error
 		}
 		if (!data) throw new Error('青卷返回的数据无法读取')
 		return data
@@ -171,12 +190,16 @@ class QingJuanClient {
 		return result
 	}
 
-	async chapter(book, index, chapterUrl, accessRestricted = false) {
-		const result = await this.request('/books/preview/chapter', {
-			book: this.bookRequest(book),
-			chapterIndex: index + 1,
-			expectedChapterUrl: chapterUrl
-		})
+	async chapter(book, index, chapterUrl, accessRestricted = false, signal) {
+		const result = await this.request(
+			'/books/preview/chapter',
+			{
+				book: this.bookRequest(book),
+				chapterIndex: index + 1,
+				expectedChapterUrl: chapterUrl
+			},
+			signal
+		)
 		if (result.chapter?.index !== index + 1) throw new Error('青卷返回的章节与目录不一致')
 		const content = typeof result.content === 'string' ? result.content : ''
 		const paragraphs = (
