@@ -13,10 +13,56 @@ suite('青卷在线书籍', () => {
 		server = createServer(async (request, response) => {
 			const chunks = []
 			for await (const chunk of request) chunks.push(chunk)
-			const body = JSON.parse(Buffer.concat(chunks).toString())
+			const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined
 			requests.push({ url: request.url, body })
 			response.setHeader('Content-Type', 'application/json')
-			if (request.url.endsWith('/builtin-sites/search')) {
+			if (request.url.endsWith('/discovery/sites')) {
+				response.end(
+					JSON.stringify({
+						sites: [
+							{
+								site: 'qidian',
+								site_name: '起点中文网',
+								content: 'novel',
+								enabled: true,
+								channels: [{ key: 'rank_yuepiao', name: '月票榜', group: '男频' }]
+							},
+							{
+								site: 'biqvge',
+								site_name: '笔趣阁聚合',
+								content: 'novel',
+								enabled: true,
+								channels: [{ key: 'cat_chuanyue', name: '穿越小说', group: '分类' }]
+							},
+							{
+								site: 'cartoon',
+								content: 'comic',
+								enabled: true,
+								channels: [{ key: 'top', name: '漫画榜', group: '分类' }]
+							}
+						]
+					})
+				)
+			} else if (request.url.startsWith('/api/v1/discovery/sites/qidian/channels/rank_yuepiao?')) {
+				const page = Number(new URL(request.url, 'http://localhost').searchParams.get('page'))
+				response.end(
+					JSON.stringify({
+						items: [
+							{
+								title: '榜单小说',
+								author: '作者',
+								url: sourceUrl,
+								site_name: '起点中文网',
+								category: '玄幻',
+								word_count: '1250000',
+								score: '2万月票',
+								rank: page === 1 ? 1 : 31
+							}
+						],
+						has_more: page === 1
+					})
+				)
+			} else if (request.url.endsWith('/builtin-sites/search')) {
 				response.end(
 					JSON.stringify([{ title: '影视世界', author: '甲', sourceUrl, providerName: '示例', bookKind: '长小说' }])
 				)
@@ -55,6 +101,34 @@ suite('青卷在线书籍', () => {
 		await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
 		const { QingJuanClient } = require('../online-books')
 		client = new QingJuanClient(`http://127.0.0.1:${server.address().port}`)
+	})
+
+	test('分类与榜单可浏览，列表页保留来源字数和热度并复用缓存', async () => {
+		const sections = await client.discoveryFeeds()
+		assert.deepEqual(
+			sections.map((feed) => [feed.id, feed.group]),
+			[
+				['qidian/rank_yuepiao', '榜单'],
+				['biqvge/cat_chuanyue', '分类']
+			]
+		)
+		const first = await client.discover('qidian/rank_yuepiao', 1)
+		const second = await client.discover('qidian/rank_yuepiao', 2)
+		assert.equal(first.hasMore, true)
+		assert.equal(second.hasMore, false)
+		assert.deepEqual(second.books[0], {
+			title: '榜单小说',
+			author: '作者',
+			sourceUrl,
+			bookKind: undefined,
+			providerName: '起点中文网',
+			category: '玄幻',
+			wordCount: '1250000',
+			score: '2万月票',
+			rank: 31
+		})
+		assert.deepEqual(await client.discover('qidian/rank_yuepiao', 1), first)
+		assert.equal(requests.filter((request) => request.url.includes('page=1&')).length, 1)
 	})
 
 	teardown(async () => {

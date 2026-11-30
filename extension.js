@@ -7,7 +7,8 @@ const { randomUUID } = require('node:crypto')
 const pdf = require('pdf-parse')
 const EPub = require('epub2').EPub
 const iconv = require('iconv-lite')
-const { QingJuanClient } = require('./online-books')
+const { QingJuanClient, toOnlineBook } = require('./online-books')
+const { initOnlineBooksView } = require('./online-books-view')
 
 function escapeOnlineLabel(value) {
 	return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -1868,8 +1869,6 @@ class ThiefReaderWebviewProvider {
 		this._statusBarVisible = true // 状态栏文字显示状态，默认显示
 		this._storageManager = new StorageManager(context) // 存储管理器
 		this._onlineBooks = new QingJuanClient()
-		this._onlineSearchResults = []
-		this._onlineSearchRequest = 0
 		this._readingRequest = 0
 		this._saveDebounceTimer = null // 防抖定时器
 		this._isRestoring = false // 是否正在恢复数据
@@ -2438,11 +2437,11 @@ class ThiefReaderWebviewProvider {
 					case 'selectPdf':
 						await this._selectFile()
 						break
-					case 'searchOnlineBooks':
-						await this._searchOnlineBooks(message.keyword, webviewView)
+					case 'requestOnlineBooks':
+						await this._requestOnlineBooks(message, webviewView)
 						break
 					case 'openOnlineBook':
-						await this._openOnlineBook(message.resultIndex)
+						await this._openOnlineBook(message.book)
 						break
 					case 'selectFile':
 						await this._selectFileFromList(message.fileId)
@@ -2747,21 +2746,78 @@ class ThiefReaderWebviewProvider {
 				#chapter-list::-webkit-scrollbar-thumb:hover {
 					background: var(--vscode-scrollbarSlider-activeBackground);
 				}
-				#online-books-panel { margin: 10px 0; }
-				#online-books-form { display: flex; flex-wrap: wrap; gap: 6px; }
-				#online-books-form input {
+				#online-books-tab {
+					background: var(--vscode-button-secondaryBackground, transparent);
+					color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+					border: 1px solid var(--vscode-button-border, transparent);
+				}
+				#online-books-tab:hover {
+					background: var(--vscode-button-secondaryHoverBackground, var(--vscode-list-hoverBackground));
+				}
+				#online-books-tab[aria-expanded="true"] {
+					background: var(--vscode-button-background);
+					color: var(--vscode-button-foreground);
+					border-color: var(--vscode-focusBorder, var(--vscode-button-background));
+				}
+				#online-books-panel { margin: 2px 0 12px; }
+				#online-books-form { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+				#online-books-form button { margin-bottom: 0; }
+				#online-books-query {
 					flex: 1 1 160px;
 					min-width: 0;
-					padding: 6px;
+					padding: 7px 8px;
 					color: var(--vscode-input-foreground);
 					background: var(--vscode-input-background);
-					border: 1px solid var(--vscode-input-border, var(--vscode-panel-border));
+					border: 1px solid var(--vscode-input-border, var(--vscode-panel-border, transparent));
 				}
-				#online-books-results button {
+				#online-books-feed {
+					box-sizing: border-box;
 					width: 100%;
+					padding: 6px 8px;
+					font: inherit;
+					color: var(--vscode-dropdown-foreground, var(--vscode-foreground));
+					background: var(--vscode-dropdown-background, var(--vscode-input-background));
+					border: 1px solid var(--vscode-dropdown-border, var(--vscode-panel-border, transparent));
+				}
+				#online-books-status {
+					color: var(--vscode-descriptionForeground);
+					margin: 8px 0;
+				}
+				#online-books-viewport {
+					max-height: min(45vh, 384px);
+					overflow-y: auto;
+				}
+				#online-books-results { position: relative; }
+				.online-book-row {
+					position: absolute;
+					left: 0;
+					width: 100%;
+					box-sizing: border-box;
+					display: grid;
+					grid-template-rows: repeat(3, minmax(0, 1fr));
+					padding: 5px 8px;
 					text-align: left;
 					font: inherit;
-					color: inherit;
+					color: var(--vscode-foreground);
+					background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+					border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, transparent));
+					border-radius: 4px;
+					cursor: pointer;
+				}
+				.online-book-row:hover { background: var(--vscode-list-hoverBackground); }
+				.online-book-row[aria-current="true"] {
+					background: var(--vscode-list-inactiveSelectionBackground, var(--vscode-list-activeSelectionBackground));
+					color: var(--vscode-list-inactiveSelectionForeground, var(--vscode-list-activeSelectionForeground));
+				}
+				.online-book-row strong, .online-book-row span {
+					overflow: hidden;
+					text-overflow: ellipsis;
+					white-space: nowrap;
+				}
+				.online-book-row span { font-size: 0.9em; color: var(--vscode-descriptionForeground); }
+				#online-books-tab:focus-visible, #online-books-panel :focus-visible {
+					outline: 1px solid var(--vscode-focusBorder);
+					outline-offset: -2px;
 				}
 			</style>
 		</head>
@@ -2774,14 +2830,20 @@ class ThiefReaderWebviewProvider {
 				<div class="section-title">文件管理</div>
 				<button class="btn-primary" onclick="selectPdf()">选择文件 (PDF/TXT/EPUB)</button>
 				<button class="btn-primary" onclick="cleanupMissingFiles()" style="background-color: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground);">清理失效文件</button>
-				<button id="online-books-tab" class="btn-primary" type="button" aria-controls="online-books-panel" aria-expanded="false" style="background-color: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground);">在线书籍</button>
+				<button id="online-books-tab" class="btn-primary" type="button" aria-controls="online-books-panel" aria-expanded="false">在线书籍</button>
 				<div id="online-books-panel" hidden>
 					<form id="online-books-form">
 						<input id="online-books-query" type="search" maxlength="100" required aria-label="搜索在线书籍" placeholder="书名、作者或题材关键词">
 						<button class="btn-primary" type="submit">搜索</button>
 					</form>
+					<select id="online-books-feed" aria-label="书籍分类和榜单">
+						<option value="">选择分类或榜单</option>
+					</select>
 					<p id="online-books-status" role="status"></p>
-					<div id="online-books-results"></div>
+					<button id="online-books-retry" class="btn-primary" type="button" hidden>重试</button>
+					<div id="online-books-viewport" tabindex="0" role="region" aria-label="在线书籍列表" hidden>
+						<div id="online-books-results"></div>
+					</div>
 				</div>
 				<div id="file-list">
 					${fileListHtml || '<div class="empty-state">暂无文件，请点击上方按钮选择PDF、TXT或EPUB文件</div>'}
@@ -2811,26 +2873,7 @@ class ThiefReaderWebviewProvider {
 
 			<script>
 				const vscode = acquireVsCodeApi();
-				const onlineTab = document.getElementById('online-books-tab');
-				const onlinePanel = document.getElementById('online-books-panel');
-				const onlineQuery = document.getElementById('online-books-query');
-				const onlineStatus = document.getElementById('online-books-status');
-				const onlineResults = document.getElementById('online-books-results');
-
-				onlineTab.addEventListener('click', () => {
-					onlinePanel.hidden = !onlinePanel.hidden;
-					onlineTab.setAttribute('aria-expanded', String(!onlinePanel.hidden));
-					if (!onlinePanel.hidden) onlineQuery.focus();
-				});
-
-				document.getElementById('online-books-form').addEventListener('submit', event => {
-					event.preventDefault();
-					const keyword = onlineQuery.value.trim();
-					if (!keyword) return;
-					onlineResults.replaceChildren();
-					onlineStatus.textContent = '正在搜索…';
-					vscode.postMessage({ command: 'searchOnlineBooks', keyword });
-				});
+				;(${initOnlineBooksView.toString()})(vscode, ${JSON.stringify(this._currentFile?.online?.sourceUrl || '').replace(/</g, '\\u003c')});
 
 				// 页面加载时恢复透明度设置
 				window.addEventListener('DOMContentLoaded', () => {
@@ -2852,24 +2895,6 @@ class ThiefReaderWebviewProvider {
 						break;
 					case 'updateChapterHighlight':
 						updateChapterHighlightUI(message.chapterIndex);
-						break;
-					case 'onlineBooksResults':
-						onlineStatus.textContent = message.error || (message.books.length ? '' : '没有找到匹配的书籍');
-						onlineResults.replaceChildren();
-						message.books.forEach(({ title, author, providerName }, resultIndex) => {
-							const button = document.createElement('button');
-							button.type = 'button';
-							button.className = 'file-item';
-							button.textContent = [title, author, providerName].filter(Boolean).join(' · ');
-							button.addEventListener('click', () => {
-								onlineStatus.textContent = '正在打开书籍…';
-								vscode.postMessage({ command: 'openOnlineBook', resultIndex });
-							});
-							onlineResults.append(button);
-						});
-						break;
-					case 'onlineBookError':
-						onlineStatus.textContent = message.error;
 						break;
 				}
 			});
@@ -2950,25 +2975,28 @@ class ThiefReaderWebviewProvider {
 	</html>`
 	}
 
-	async _searchOnlineBooks(keyword, view) {
-		if (typeof keyword !== 'string' || !keyword.trim() || keyword.length > 100) return
-		const request = ++this._onlineSearchRequest
-		this._onlineSearchResults = []
+	async _requestOnlineBooks({ kind, keyword, feed, page, id }, view) {
 		let error
-		let books = []
+		let result
 		try {
-			books = await this._onlineBooks.search(keyword.trim())
+			if (kind === 'feeds') {
+				result = await this._onlineBooks.discoveryFeeds()
+			} else if (kind === 'browse') {
+				result = await this._onlineBooks.discover(feed, page)
+			} else if (kind === 'search' && typeof keyword === 'string' && keyword.trim() && keyword.length <= 100) {
+				result = { books: await this._onlineBooks.search(keyword.trim()), hasMore: false }
+			} else {
+				return
+			}
 		} catch (failure) {
 			error = failure.message
 		}
-		if (request !== this._onlineSearchRequest || this._view !== view) return
-		this._onlineSearchResults = books
-		view.webview.postMessage({ command: 'onlineBooksResults', books, error })
+		if (this._view === view) view.webview.postMessage({ command: 'onlineBooksResponse', id, result, error })
 	}
 
-	async _openOnlineBook(resultIndex) {
-		const source = this._onlineSearchResults[resultIndex]
-		if (!Number.isInteger(resultIndex) || !source) return
+	async _openOnlineBook(book) {
+		const source = toOnlineBook(book)
+		if (!source) return
 		const request = ++this._readingRequest
 		try {
 			let file = this._files.find(entry => entry.online?.sourceUrl === source.sourceUrl)
@@ -2993,7 +3021,7 @@ class ThiefReaderWebviewProvider {
 			}
 		} catch (error) {
 			if (request === this._readingRequest && this._view) {
-				this._view.webview.postMessage({ command: 'onlineBookError', error: error.message })
+				this._view.webview.postMessage({ command: 'onlineBookError', sourceUrl: source.sourceUrl, error: error.message })
 			}
 		}
 	}
