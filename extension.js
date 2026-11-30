@@ -3,9 +3,15 @@
 const vscode = require('vscode')
 const fs = require('fs')
 const path = require('path')
+const { randomUUID } = require('node:crypto')
 const pdf = require('pdf-parse')
 const EPub = require('epub2').EPub
 const iconv = require('iconv-lite')
+const { QingJuanClient } = require('./online-books')
+
+function escapeOnlineLabel(value) {
+	return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
 
 /**
  * 把 TXT 文件读成字符串，自动适配编码。
@@ -1754,7 +1760,11 @@ class StorageManager {
 				lastScrollOffset: file.lastScrollOffset ?? 0,
 				lastReadTime: file.lastReadTime ?? null,
 				// 保存章节位置映射
-				chapterPositions: file.chapterPositions || {}
+				chapterPositions: file.chapterPositions || {},
+				...(file.online && {
+					online: file.online,
+					chapters: file.chapters.map(({ title, url, accessRestricted }) => ({ title, url, accessRestricted }))
+				})
 			}))
 
 			await this._context.globalState.update(STORAGE_KEYS.files, serializedFiles)
@@ -1857,6 +1867,10 @@ class ThiefReaderWebviewProvider {
 		this._opacity = 100 // 状态栏透明度，默认100%
 		this._statusBarVisible = true // 状态栏文字显示状态，默认显示
 		this._storageManager = new StorageManager(context) // 存储管理器
+		this._onlineBooks = new QingJuanClient()
+		this._onlineSearchResults = []
+		this._onlineSearchRequest = 0
+		this._readingRequest = 0
 		this._saveDebounceTimer = null // 防抖定时器
 		this._isRestoring = false // 是否正在恢复数据
 
@@ -1972,7 +1986,12 @@ class ThiefReaderWebviewProvider {
 
 			// 遍历恢复每个文件
 			for (const savedFile of savedFiles) {
-				if (savedFile.type === '粘贴') {
+				if (savedFile.online) {
+					restoredFiles.push({
+						...savedFile,
+						chapters: savedFile.chapters.map(chapter => ({ ...chapter, content: [] }))
+					})
+				} else if (savedFile.type === '粘贴') {
 					// 粘贴内容直接恢复
 					const chapters = this._extractChaptersWithFallback(savedFile.fullText)
 					restoredFiles.push({
@@ -2112,7 +2131,9 @@ class ThiefReaderWebviewProvider {
 	 */
 	async _restoreReadingState() {
 		try {
+			const readingRequest = this._readingRequest
 			const state = await this._storageManager.loadReadingState()
+			if (readingRequest !== this._readingRequest) return
 
 			if (!state || !state.currentFileId) {
 				this._statusBarItem.text = 'reader: 准备就绪'
@@ -2132,6 +2153,14 @@ class ThiefReaderWebviewProvider {
 				// 文件不可用
 				vscode.window.showWarningMessage(`上次阅读的文件 "${file.name}" 无法加载，请重新选择文件`)
 				this._statusBarItem.text = 'reader: 准备就绪'
+				return
+			}
+
+			if (file.online) {
+				this._isRestoring = false
+				if (!(await this._selectFileFromList(file.id)) && !this._currentFile) {
+					this._statusBarItem.text = 'reader: 准备就绪'
+				}
 				return
 			}
 
@@ -2409,6 +2438,12 @@ class ThiefReaderWebviewProvider {
 					case 'selectPdf':
 						await this._selectFile()
 						break
+					case 'searchOnlineBooks':
+						await this._searchOnlineBooks(message.keyword, webviewView)
+						break
+					case 'openOnlineBook':
+						await this._openOnlineBook(message.resultIndex)
+						break
 					case 'selectFile':
 						await this._selectFileFromList(message.fileId)
 						break
@@ -2463,7 +2498,7 @@ class ThiefReaderWebviewProvider {
 				     data-file-id="${file.id}" 
 				     onclick="${isDisabled ? '' : `selectFile('${file.id}')`}"
 				     style="display: flex; align-items: center; justify-content: space-between;">
-					<div class="file-name">${statusIcon}${file.name} <span style="color: var(--vscode-descriptionForeground); font-size: 10px;">[${file.type}]${statusText}</span></div>
+					<div class="file-name">${statusIcon}${file.online ? escapeOnlineLabel(file.name) : file.name} <span style="color: var(--vscode-descriptionForeground); font-size: 10px;">[${file.type}]${statusText}</span></div>
 					<div class="file-actions">
 						<button class="btn-remove" onclick="event.stopPropagation(); removeFile('${file.id}')">删除</button>
 					</div>
@@ -2478,7 +2513,7 @@ class ThiefReaderWebviewProvider {
 						.map(
 							(chapter, index) => `
 				<div class="chapter-item ${this._currentChapter === index ? 'active' : ''}" data-chapter-id="${index}">
-					<div class="chapter-title" onclick="selectChapter(${index})"><span class="chapter-number">${chapter.number || `#${index + 1}`}</span>${chapter.title}</div>
+					<div class="chapter-title" onclick="selectChapter(${index})"><span class="chapter-number">${chapter.number || `#${index + 1}`}</span>${this._currentFile.online ? escapeOnlineLabel(chapter.title) : chapter.title}</div>
 				</div>
 			`
 						)
@@ -2712,6 +2747,22 @@ class ThiefReaderWebviewProvider {
 				#chapter-list::-webkit-scrollbar-thumb:hover {
 					background: var(--vscode-scrollbarSlider-activeBackground);
 				}
+				#online-books-panel { margin: 10px 0; }
+				#online-books-form { display: flex; flex-wrap: wrap; gap: 6px; }
+				#online-books-form input {
+					flex: 1 1 160px;
+					min-width: 0;
+					padding: 6px;
+					color: var(--vscode-input-foreground);
+					background: var(--vscode-input-background);
+					border: 1px solid var(--vscode-input-border, var(--vscode-panel-border));
+				}
+				#online-books-results button {
+					width: 100%;
+					text-align: left;
+					font: inherit;
+					color: inherit;
+				}
 			</style>
 		</head>
 		<body>
@@ -2723,6 +2774,15 @@ class ThiefReaderWebviewProvider {
 				<div class="section-title">文件管理</div>
 				<button class="btn-primary" onclick="selectPdf()">选择文件 (PDF/TXT/EPUB)</button>
 				<button class="btn-primary" onclick="cleanupMissingFiles()" style="background-color: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground);">清理失效文件</button>
+				<button id="online-books-tab" class="btn-primary" type="button" aria-controls="online-books-panel" aria-expanded="false" style="background-color: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground);">在线书籍</button>
+				<div id="online-books-panel" hidden>
+					<form id="online-books-form">
+						<input id="online-books-query" type="search" maxlength="100" required aria-label="搜索在线书籍" placeholder="书名、作者或题材关键词">
+						<button class="btn-primary" type="submit">搜索</button>
+					</form>
+					<p id="online-books-status" role="status"></p>
+					<div id="online-books-results"></div>
+				</div>
 				<div id="file-list">
 					${fileListHtml || '<div class="empty-state">暂无文件，请点击上方按钮选择PDF、TXT或EPUB文件</div>'}
 				</div>
@@ -2751,6 +2811,26 @@ class ThiefReaderWebviewProvider {
 
 			<script>
 				const vscode = acquireVsCodeApi();
+				const onlineTab = document.getElementById('online-books-tab');
+				const onlinePanel = document.getElementById('online-books-panel');
+				const onlineQuery = document.getElementById('online-books-query');
+				const onlineStatus = document.getElementById('online-books-status');
+				const onlineResults = document.getElementById('online-books-results');
+
+				onlineTab.addEventListener('click', () => {
+					onlinePanel.hidden = !onlinePanel.hidden;
+					onlineTab.setAttribute('aria-expanded', String(!onlinePanel.hidden));
+					if (!onlinePanel.hidden) onlineQuery.focus();
+				});
+
+				document.getElementById('online-books-form').addEventListener('submit', event => {
+					event.preventDefault();
+					const keyword = onlineQuery.value.trim();
+					if (!keyword) return;
+					onlineResults.replaceChildren();
+					onlineStatus.textContent = '正在搜索…';
+					vscode.postMessage({ command: 'searchOnlineBooks', keyword });
+				});
 
 				// 页面加载时恢复透明度设置
 				window.addEventListener('DOMContentLoaded', () => {
@@ -2772,6 +2852,24 @@ class ThiefReaderWebviewProvider {
 						break;
 					case 'updateChapterHighlight':
 						updateChapterHighlightUI(message.chapterIndex);
+						break;
+					case 'onlineBooksResults':
+						onlineStatus.textContent = message.error || (message.books.length ? '' : '没有找到匹配的书籍');
+						onlineResults.replaceChildren();
+						message.books.forEach(({ title, author, providerName }, resultIndex) => {
+							const button = document.createElement('button');
+							button.type = 'button';
+							button.className = 'file-item';
+							button.textContent = [title, author, providerName].filter(Boolean).join(' · ');
+							button.addEventListener('click', () => {
+								onlineStatus.textContent = '正在打开书籍…';
+								vscode.postMessage({ command: 'openOnlineBook', resultIndex });
+							});
+							onlineResults.append(button);
+						});
+						break;
+					case 'onlineBookError':
+						onlineStatus.textContent = message.error;
 						break;
 				}
 			});
@@ -2850,6 +2948,71 @@ class ThiefReaderWebviewProvider {
 		</script>
 	</body>
 	</html>`
+	}
+
+	async _searchOnlineBooks(keyword, view) {
+		if (typeof keyword !== 'string' || !keyword.trim() || keyword.length > 100) return
+		const request = ++this._onlineSearchRequest
+		this._onlineSearchResults = []
+		let error
+		let books = []
+		try {
+			books = await this._onlineBooks.search(keyword.trim())
+		} catch (failure) {
+			error = failure.message
+		}
+		if (request !== this._onlineSearchRequest || this._view !== view) return
+		this._onlineSearchResults = books
+		view.webview.postMessage({ command: 'onlineBooksResults', books, error })
+	}
+
+	async _openOnlineBook(resultIndex) {
+		const source = this._onlineSearchResults[resultIndex]
+		if (!Number.isInteger(resultIndex) || !source) return
+		const request = ++this._readingRequest
+		try {
+			let file = this._files.find(entry => entry.online?.sourceUrl === source.sourceUrl)
+			if (!file) {
+				const catalog = await this._onlineBooks.catalog(source)
+				if (request !== this._readingRequest) return
+				file = {
+					id: randomUUID(),
+					name: typeof catalog.title === 'string' && catalog.title.trim() ? catalog.title : source.title,
+					type: '在线',
+					online: { title: source.title, sourceUrl: source.sourceUrl, bookKind: source.bookKind },
+					chapters: catalog.chapters.map(({ title, url, accessRestricted }) => ({ title, url, accessRestricted, content: [] })),
+					status: 'active'
+				}
+				this._files.push(file)
+				this._saveCurrentState()
+			}
+			const opening = this._selectFileFromList(file.id)
+			const selectionRequest = this._readingRequest
+			if (!(await opening) && selectionRequest === this._readingRequest) {
+				this._refreshView()
+			}
+		} catch (error) {
+			if (request === this._readingRequest && this._view) {
+				this._view.webview.postMessage({ command: 'onlineBookError', error: error.message })
+			}
+		}
+	}
+
+	async _ensureOnlineChapter(file, index, request) {
+		const chapter = file.chapters[index]
+		if (chapter.content.length > 0) return true
+		try {
+			chapter.loading ??= this._onlineBooks.chapter(file.online, index, chapter.url, chapter.accessRestricted)
+			chapter.content = await chapter.loading
+			return request === this._readingRequest
+		} catch (error) {
+			if (request === this._readingRequest) {
+				vscode.window.showErrorMessage(`无法读取「${chapter.title}」：${error.message}`)
+			}
+			return false
+		} finally {
+			delete chapter.loading
+		}
 	}
 
 	/**
@@ -3173,6 +3336,7 @@ class ThiefReaderWebviewProvider {
 			this._files.push(fileInfo)
 
 			// 自动选中这个文件
+			this._readingRequest++
 			this._currentFile = fileInfo
 			this._currentChapter = chapters.length > 0 ? 0 : null
 			this._currentPage = 0
@@ -3404,6 +3568,7 @@ class ThiefReaderWebviewProvider {
 	async _selectFileFromList(fileId) {
 		const file = this._files.find((f) => f.id === fileId)
 		if (!file) return
+		const request = ++this._readingRequest
 
 		// 检查文件状态
 		if (file.status === 'missing') {
@@ -3414,6 +3579,12 @@ class ThiefReaderWebviewProvider {
 		if (file.status === 'error') {
 			vscode.window.showWarningMessage(`文件 "${file.name}" 解析失败，无法打开`)
 			return
+		}
+		if (file.online) {
+			const savedIndex = file.lastChapter ?? 0
+			const index = savedIndex >= 0 && savedIndex < file.chapters.length ? savedIndex : 0
+			if (!(await this._ensureOnlineChapter(file, index, request)) ||
+				request !== this._readingRequest || !this._files.includes(file)) return
 		}
 
 		// 步骤1：保存当前文件的阅读位置
@@ -3453,6 +3624,7 @@ class ThiefReaderWebviewProvider {
 		// 步骤6：保存状态并刷新界面
 		this._saveCurrentState()
 		this._refreshView()
+		return true
 	}
 
 	/**
@@ -3463,6 +3635,11 @@ class ThiefReaderWebviewProvider {
 
 		const chapterIndex = parseInt(chapterId)
 		if (chapterIndex >= 0 && chapterIndex < this._currentFile.chapters.length) {
+			const request = ++this._readingRequest
+			const file = this._currentFile
+			if (file.online && !file.chapters[chapterIndex].content.length) {
+				if (!(await this._ensureOnlineChapter(file, chapterIndex, request)) || request !== this._readingRequest) return
+			}
 			// 步骤1：保存当前章节的滚动位置
 			if (this._currentChapter !== null && this._currentChapter !== chapterIndex) {
 				this._saveChapterPosition(this._currentChapter, this._scrollOffset)
@@ -3583,6 +3760,7 @@ class ThiefReaderWebviewProvider {
 
 			// 如果删除的是当前选中的文件，清空选择
 			if (this._currentFile && this._currentFile.id === fileId) {
+				this._readingRequest++
 				this._currentFile = null
 				this._currentChapter = null
 				this._currentPage = 0
@@ -3602,11 +3780,11 @@ class ThiefReaderWebviewProvider {
 	_registerKeyBindings() {
 		// 注册翻页命令 (Alt + Shift + 左右方向键)
 		const previousPageCommand = vscode.commands.registerCommand('lazyNovel.previousPage', () => {
-			this._previousPage()
+			return this._previousPage()
 		})
 
 		const nextPageCommand = vscode.commands.registerCommand('lazyNovel.nextPage', () => {
-			this._nextPage()
+			return this._nextPage()
 		})
 
 		// 注册滑动命令 (Alt + 左右方向键)
@@ -3666,14 +3844,14 @@ class ThiefReaderWebviewProvider {
 	 * 上一页 (数字键 1) - 向前一屏，退到章首则回到上一章末尾
 	 */
 	_previousPage() {
-		this._turnPage(previousPagePosition, '已在全书开头')
+		return this._turnPage(previousPagePosition, '已在全书开头')
 	}
 
 	/**
 	 * 下一页 (数字键 2) - 向后一屏，滚到章末则进入下一章
 	 */
 	_nextPage() {
-		this._turnPage(nextPagePosition, '已读到全书末尾')
+		return this._turnPage(nextPagePosition, '已读到全书末尾')
 	}
 
 	/**
@@ -3682,15 +3860,17 @@ class ThiefReaderWebviewProvider {
 	 * 短章节（比如开头那行书籍简介）滚到底后必须能跨到下一章，
 	 * 否则阅读会卡死在几十个字符里，看起来像是快捷键没反应。
 	 */
-	_turnPage(computePosition, boundaryMessage) {
+	async _turnPage(computePosition, boundaryMessage) {
 		if (this._currentChapter === null || !this._currentFile || !this._currentFile.chapters) {
 			return
 		}
 
-		const chapters = this._currentFile.chapters
+		const request = ++this._readingRequest
+		const file = this._currentFile
+		const chapters = file.chapters
 		const chapterLengths = chapters.map(chapter => chapter.content.join(' ').length)
 		// 翻页跨度跟显示长度保持一致，否则会漏字或重复
-		const position = computePosition(
+		let position = computePosition(
 			this._currentChapter,
 			this._scrollOffset,
 			chapterLengths,
@@ -3700,6 +3880,12 @@ class ThiefReaderWebviewProvider {
 		if (!position) {
 			vscode.window.setStatusBarMessage(boundaryMessage, 1500)
 			return
+		}
+		if (file.online && !chapters[position.chapterIndex].content.length) {
+			if (!(await this._ensureOnlineChapter(file, position.chapterIndex, request)) || request !== this._readingRequest) return
+			chapterLengths[position.chapterIndex] = chapters[position.chapterIndex].content.join(' ').length
+			position = computePosition(this._currentChapter, this._scrollOffset, chapterLengths, this._displayLength)
+			if (!position) return
 		}
 
 		// 跨章时先存好原章节的位置，再切换
@@ -3894,6 +4080,7 @@ function deactivate() {}
 module.exports = {
 	activate,
 	deactivate,
+	ThiefReaderWebviewProvider,
 	nextPagePosition,
 	previousPagePosition,
 	readTextFileAutoEncoding,
