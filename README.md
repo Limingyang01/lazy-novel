@@ -48,6 +48,8 @@
 4. 输入 `Extensions: Install from VSIX...`
 5. 选择下载的 `.vsix` 文件
 
+使用「在线书籍」前，在运行 VS Code 的电脑上启动青卷本机后端。 [青卷本机后端部署指南](docs/qingjuan-local-setup.md)
+
 ## 🚀 使用指南
 
 ### 1️⃣ 加载文件
