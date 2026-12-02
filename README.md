@@ -50,7 +50,7 @@
 
 使用「在线书籍」前，在运行 VS Code 的电脑上启动青卷本机后端。 [青卷本机后端部署指南](docs/qingjuan-local-setup.md)
 
-开发环境下可以在仓库根目录运行 `npm run qingjuan:start`，打开已安装的青卷 Windows 客户端。
+在仓库根目录运行 `npm run qingjuan:start` 可只启动青卷本机后端。需要桌面界面时，运行 `npm run qingjuan:open`。
 
 ## 🚀 使用指南
 

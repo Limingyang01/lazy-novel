@@ -17,21 +17,23 @@ curl.exe --noproxy '*' --fail --silent --show-error --max-time 5 'http://127.0.0
 
 预期返回包含 `"status":"ok"`、`"service":"qingjuan-backend"` 和 `"appVersion":"2.3.0"` 的 JSON。
 
-### 从 Lazy Novel 仓库手动启动客户端
+### 从 Lazy Novel 仓库手动启动青卷
 
-安装 Node.js 18 或更新版本后，在 Lazy Novel 仓库根目录运行下面的命令。
+安装 Node.js 18 或更新版本后，在 Lazy Novel 仓库根目录按需选择一条命令。
+
+| 命令                     | 用途                                                                                  |
+| ------------------------ | ------------------------------------------------------------------------------------- |
+| `npm run qingjuan:start` | 只在后台启动青卷本机后端 `backend/qingjuan-desktop.exe`，适合直接在 Lazy Novel 搜书。 |
+| `npm run qingjuan:open`  | 打开 `qingjuan.exe` 桌面客户端，由客户端连接或启动本机后端。                          |
+
+两条命令都默认使用 `%LOCALAPPDATA%\Programs\QingJuan` 下的安装，并等待本机后端就绪。青卷装在其他目录时，可以传入实际路径。
 
 ```powershell
-npm run qingjuan:start
+npm run qingjuan:start -- 'D:\Apps\QingJuan\backend\qingjuan-desktop.exe'
+npm run qingjuan:open -- 'D:\Apps\QingJuan\qingjuan.exe'
 ```
 
-命令默认打开 `%LOCALAPPDATA%\Programs\QingJuan\qingjuan.exe`，并等待本机后端就绪。客户端装在其他目录时，可以传入实际路径。
-
-```powershell
-npm run qingjuan:start -- 'D:\Apps\QingJuan\qingjuan.exe'
-```
-
-首次启动请在青卷保存「本机后端」设置。客户端已打开但服务仍中断时，从系统托盘退出青卷，再运行这个命令。客户端会继续使用安装目录中的 `backend/data/`。
+两种方式使用同一个端口 `19453` 和安装目录中的 `backend/data/`。桌面客户端首次使用时，在「设置 → 后端连接」保存「本机后端」。如果想从客户端托管切换到独立后台运行，先从系统托盘退出客户端，再运行 `npm run qingjuan:start`。
 
 ## 2. 安装 Lazy Novel 并验证
 

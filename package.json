@@ -184,6 +184,7 @@
   },
   "scripts": {
     "qingjuan:start": "node scripts/start-qingjuan.js",
+    "qingjuan:open": "node scripts/start-qingjuan.js --client",
     "lint": "eslint .",
     "pretest": "npm run lint",
     "test": "vscode-test"
