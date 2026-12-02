@@ -1,0 +1,3 @@
+[submodule "qingjuan"]
+	path = vendor/qingjuan
+	url = https://github.com/qingscroll/QingJuan.git

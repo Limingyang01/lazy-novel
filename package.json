@@ -183,6 +183,7 @@
     }
   },
   "scripts": {
+    "qingjuan:start": "node scripts/start-qingjuan.js",
     "lint": "eslint .",
     "pretest": "npm run lint",
     "test": "vscode-test"

@@ -12,6 +12,8 @@ vsc-extension-quickstart.md
 # 开发用文件，不该随插件发布给用户
 .superpowers/**
 docs/**
+vendor/qingjuan/**
+.gitmodules
 CLAUDE.md
 *.vsix
 

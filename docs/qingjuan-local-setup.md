@@ -17,6 +17,22 @@ curl.exe --noproxy '*' --fail --silent --show-error --max-time 5 'http://127.0.0
 
 预期返回包含 `"status":"ok"`、`"service":"qingjuan-backend"` 和 `"appVersion":"2.3.0"` 的 JSON。
 
+### 从 Lazy Novel 仓库手动启动客户端
+
+安装 Node.js 18 或更新版本后，在 Lazy Novel 仓库根目录运行下面的命令。
+
+```powershell
+npm run qingjuan:start
+```
+
+命令默认打开 `%LOCALAPPDATA%\Programs\QingJuan\qingjuan.exe`，并等待本机后端就绪。客户端装在其他目录时，可以传入实际路径。
+
+```powershell
+npm run qingjuan:start -- 'D:\Apps\QingJuan\qingjuan.exe'
+```
+
+首次启动请在青卷保存「本机后端」设置。客户端已打开但服务仍中断时，从系统托盘退出青卷，再运行这个命令。客户端会继续使用安装目录中的 `backend/data/`。
+
 ## 2. 安装 Lazy Novel 并验证
 
 1. 将已打包的 `lazy-novel-0.1.0-1c6b40f.vsix` 复制到这台电脑。打开 VS Code 的本地窗口，运行 `Extensions: Install from VSIX...` 并选择安装包。
@@ -28,6 +44,14 @@ curl.exe --noproxy '*' --fail --silent --show-error --max-time 5 'http://127.0.0
 ## 3. 只从源码启动后端
 
 这条路径适合只运行服务的 Windows 电脑。需要安装 64 位 Python 3.12 和 Python Launcher，先用 `py -3.12 --version` 确认版本。以下命令把源码、Python 环境和数据放在 `%LOCALAPPDATA%\QingJuanSource`，退出终端后可以用同一个目录再次启动。 [青卷 v2.3.0 源码](https://github.com/qingscroll/QingJuan/tree/v2.3.0)
+
+如果已经克隆了 Lazy Novel，可以在仓库根目录获取固定为 `v2.3.0` 的青卷子模块。
+
+```powershell
+git submodule update --init vendor/qingjuan
+```
+
+使用子模块源码时，把下方准备命令里的 `$source` 改成 `(Resolve-Path -LiteralPath '.\vendor\qingjuan').Path`。每次启动前回到仓库根目录，并把启动命令里的 `$backend` 改成 `(Resolve-Path -LiteralPath '.\vendor\qingjuan\python-backend').Path`。Python 环境和数据仍保存到 `%LOCALAPPDATA%\QingJuanSource`。
 
 首次准备环境。
 
