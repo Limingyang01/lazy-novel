@@ -34,6 +34,22 @@ function toOnlineBook(book) {
 	}
 }
 
+// 番茄等书源会把有声书混进搜索结果，其书页常已失效（404），按作者标注里的「主播」剔除。
+function isAudiobook(book) {
+	return /主播/.test(book.author || '')
+}
+
+// 搜索结果默认按书源顺序堆叠，会让精准匹配被无关书源淹没；按书名/作者与关键词的匹配度排序。
+function searchRelevance(book, keyword) {
+	const kw = keyword.toLowerCase()
+	const title = (book.title || '').toLowerCase()
+	const author = (book.author || '').toLowerCase()
+	if (title === kw || author === kw) return 4
+	if (title.includes(kw)) return 3
+	if (author.includes(kw)) return 2
+	return 0
+}
+
 class QingJuanClient {
 	constructor(origin = 'http://127.0.0.1:19453') {
 		this.origin = origin
@@ -161,12 +177,12 @@ class QingJuanClient {
 			if (response.status !== 'fulfilled' || !Array.isArray(response.value)) continue
 			for (const book of response.value) {
 				const result = toOnlineBook({ ...book, providerName: book?.providerName || SEARCH_SOURCES[index][1] })
-				if (result) books.set(result.sourceUrl, result)
+				if (result && !isAudiobook(result)) books.set(result.sourceUrl, result)
 			}
 		}
 		const failure = responses.find((response) => response.status === 'rejected')
 		if (books.size === 0 && failure) throw failure.reason
-		return [...books.values()]
+		return [...books.values()].sort((a, b) => searchRelevance(b, keyword) - searchRelevance(a, keyword))
 	}
 
 	bookRequest(book) {
